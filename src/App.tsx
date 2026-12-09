@@ -4,16 +4,16 @@ import {
   type SelectHTMLAttributes, type TextareaHTMLAttributes,
 } from "react";
 import {
-  Activity, ArrowDownRight, ArrowLeftRight, ArrowUpRight, Boxes, Building2,
+  ArrowDownRight, ArrowLeftRight, ArrowUpRight, Boxes, Building2,
   Check, CheckCircle2, ChevronDown, CircleAlert, Clock3,
   FileText, History, LayoutDashboard, LogOut, Menu, Package, PackagePlus,
   Plus, Search, ShieldCheck, ShoppingCart, SlidersHorizontal, Tags, Truck,
   Users, Warehouse, X,
 } from "lucide-react";
-import { ApiError, apiList, apiRequest, createRequestContext, login } from "./api";
+import { ApiError, apiList, createRequestContext, login } from "./api";
 import type {
-  AuditEvent, Category, InventoryData, Location, OrganizationMembership,
-  Product, PurchaseOrder, Role, Sale, StockAdjustment, StockBalance,
+  Category, InventoryData, Location, OrganizationMembership,
+  OpeningStockImport, Product, PurchaseOrder, PurchaseReceipt, Role, Sale, StockAdjustment, StockBalance,
   StockMovement, StockTransfer, Supplier, UnitOfMeasure,
 } from "./types";
 
@@ -22,12 +22,12 @@ const API = "/api/v2/operations";
 const EMPTY_DATA: InventoryData = {
   locations: [], products: [], categories: [], units: [], suppliers: [],
   stock: [], movements: [], purchaseOrders: [], transfers: [],
-  adjustments: [], sales: [], auditEvents: [],
+  adjustments: [], sales: [], purchaseReceipts: [], openingStockImports: [],
 };
 
 type PageKey =
   | "overview" | "inventory" | "purchase-orders" | "transfers" | "sales"
-  | "suppliers" | "catalogue" | "adjustments" | "locations" | "movements" | "activity";
+  | "suppliers" | "catalogue" | "adjustments" | "locations" | "movements";
 
 type ToastState = { message: string; tone: "success" | "error" } | null;
 type RequestContext = ReturnType<typeof createRequestContext>;
@@ -382,15 +382,17 @@ function OpeningBalanceModal({
   const [product, setProduct] = useState("");
   const [location, setLocation] = useState("");
   const [quantityValue, setQuantityValue] = useState("");
+  const [reference, setReference] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     try {
-      await api.post(API + "/opening-balances/", {
-        product: Number(product), location: Number(location), quantity: quantityValue,
-        idempotency_key: crypto.randomUUID(),
+      await api.post(API + "/opening-stock-imports/", {
+        location: Number(location), reference, idempotency_key: idempotencyKey,
+        rows: [{ product: Number(product), quantity: quantityValue }],
       });
       notify("Opening stock posted.");
       onSaved();
@@ -404,13 +406,14 @@ function OpeningBalanceModal({
 
   return <Modal title="Post opening stock" description="This is a one-time starting balance for a product at a location." onClose={onClose}>
     <form className="modal-form" onSubmit={submit}>
-      <Field label="Product"><Select value={product} onChange={(e) => setProduct(e.target.value)} required>
+      <Field label="Import reference"><Input required maxLength={64} value={reference} onChange={(e) => { setReference(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} placeholder="OPENING-2026-001" /></Field>
+      <Field label="Product"><Select value={product} onChange={(e) => { setProduct(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} required>
         <option value="">Select product</option>{data.products.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}
       </Select></Field>
-      <Field label="Location"><Select value={location} onChange={(e) => setLocation(e.target.value)} required>
+      <Field label="Location"><Select value={location} onChange={(e) => { setLocation(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} required>
         <option value="">Select location</option>{data.locations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </Select></Field>
-      <Field label="Counted quantity"><Input type="number" min="0.001" step="0.001" required value={quantityValue} onChange={(e) => setQuantityValue(e.target.value)} /></Field>
+      <Field label="Counted quantity"><Input type="number" min="0.001" step="0.001" required value={quantityValue} onChange={(e) => { setQuantityValue(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} /></Field>
       <p className="form-notice">Opening stock is only accepted before any other stock movement exists for this product and location.</p>
       <ModalActions onCancel={onClose} busy={busy} label="Post opening balance" />
     </form>
@@ -460,6 +463,17 @@ function InventoryPage({ api, data, locationFilter, role, refresh, notify, searc
             {balances.length > 3 && <span>+{balances.length - 3} more</span>}</div></td>
           <td>{!product.is_active ? <StatusBadge value="INACTIVE" /> : low ? <StatusBadge value="LOW_STOCK" /> : <StatusBadge value="IN_STOCK" />}</td>
           <td>{isManager(role) ? <Button size="small" variant="secondary" onClick={() => setEditingProduct(product)}>Edit</Button> : <span className="muted">—</span>}</td>
+        </tr>
+      ))}</tbody>
+    </TableCard>
+    <TableCard title="Opening stock import history" description="One-time initial stock loads recorded for each branch." empty={data.openingStockImports.length === 0}>
+      <thead><tr><th>Reference</th><th>Branch</th><th>Products</th><th>Imported</th></tr></thead>
+      <tbody>{data.openingStockImports.map((record) => (
+        <tr key={record.id}>
+          <td><strong>{record.reference}</strong></td>
+          <td>{data.locations.find((location) => location.id === record.location)?.name || `Location #${record.location}`}</td>
+          <td>{record.lines.length}</td>
+          <td>{dateTimeLabel(record.created_at)}</td>
         </tr>
       ))}</tbody>
     </TableCard>
@@ -579,15 +593,16 @@ function PurchaseReceiptModal({ api, order, onClose, onSaved, notify }: {
   const [values, setValues] = useState<Record<number, string>>(() =>
     Object.fromEntries(order.lines.filter((l) => numberValue(l.outstanding_quantity) > 0)
       .map((l) => [l.id, l.outstanding_quantity])));
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true);
     const lines = Object.entries(values).filter(([, value]) => numberValue(value) > 0)
-      .map(([id, value]) => ({ line: Number(id), quantity: value }));
+      .map(([id, value]) => ({ purchase_order_line: Number(id), quantity: value }));
     if (!lines.length) { notify("Enter at least one received quantity.", "error"); setBusy(false); return; }
     try {
       await api.post(API + "/purchase-orders/" + order.id + "/receive/", {
-        idempotency_key: crypto.randomUUID(), lines,
+        idempotency_key: idempotencyKey, lines,
       });
       notify("Purchase receipt posted to stock."); onSaved(); onClose();
     } catch (error) { notify(messageFromError(error), "error"); }
@@ -601,7 +616,7 @@ function PurchaseReceiptModal({ api, order, onClose, onSaved, notify }: {
             <div><strong>{line.product_name}</strong><span>{line.sku} · {quantity(line.outstanding_quantity)} {line.unit_symbol} outstanding</span></div>
             <Field label="Received">
               <Input type="number" min="0" max={line.outstanding_quantity} step="0.001"
-                value={values[line.id] || ""} onChange={(e) => setValues((current) => ({ ...current, [line.id]: e.target.value }))} />
+                value={values[line.id] || ""} onChange={(e) => { setValues((current) => ({ ...current, [line.id]: e.target.value })); setIdempotencyKey(crypto.randomUUID()); }} />
             </Field>
           </div>
         ))}
@@ -648,6 +663,17 @@ function PurchaseOrdersPage({ api, data, role, refresh, notify, locationFilter }
           </div></td>
         </tr>;
       })}</tbody>
+    </TableCard>
+    <TableCard title="Receipt history" description="Posted deliveries recorded against approved purchase orders." empty={data.purchaseReceipts.length === 0}>
+      <thead><tr><th>Purchase order</th><th>Received</th><th>Lines</th><th>Receipt key</th></tr></thead>
+      <tbody>{data.purchaseReceipts.map((receipt) => (
+        <tr key={receipt.id}>
+          <td>{data.purchaseOrders.find((order) => order.id === receipt.purchase_order)?.reference || `Order #${receipt.purchase_order}`}</td>
+          <td>{dateTimeLabel(receipt.received_at)}</td>
+          <td>{receipt.lines.length}</td>
+          <td className="table-secondary">{receipt.idempotency_key}</td>
+        </tr>
+      ))}</tbody>
     </TableCard>
     {showCreate && <PurchaseOrderModal api={api} data={data} onClose={() => setShowCreate(false)} onSaved={refresh} notify={notify} />}
     {receiving && <PurchaseReceiptModal api={api} order={receiving} onClose={() => setReceiving(null)} onSaved={refresh} notify={notify} />}
@@ -705,7 +731,7 @@ function TransferReceiveModal({ api, transfer, onClose, onSaved, notify }: {
     event.preventDefault(); setBusy(true);
     try {
       const lines = transfer.lines.map((line) => ({
-        line: line.id,
+        transfer_line: line.id,
         received_quantity: values[line.id]?.received ?? line.quantity,
         discrepancy_reason: values[line.id]?.reason ?? "",
       }));
@@ -833,12 +859,10 @@ function SalesPage({ api, data, role, refresh, notify, locationFilter }: {
 }) {
   const [showCreate, setShowCreate] = useState(false);
   const visible = data.sales.filter((sale) => locationFilter === "all" || String(sale.location) === locationFilter);
-  const run = async (sale: Sale, action: "complete" | "void") => {
-    const reason = action === "void" ? window.prompt("Reason for voiding this sale:") : "";
-    if (action === "void" && !reason?.trim()) return;
+  const run = async (sale: Sale) => {
     try {
-      await api.post(API + "/sales/" + sale.id + "/" + action + "/", action === "void" ? { reason } : {});
-      notify(action === "complete" ? "Sale completed and stock deducted." : "Sale voided and stock reversed.");
+      await api.post(API + "/sales/" + sale.id + "/complete/", {});
+      notify("Sale completed and stock deducted.");
       refresh();
     } catch (error) { notify(messageFromError(error), "error"); }
   };
@@ -857,8 +881,7 @@ function SalesPage({ api, data, role, refresh, notify, locationFilter }: {
         <td>{sale.location_name}</td><td>{sale.lines.length} item(s)</td><td>{money(sale.total)}</td><td>{sale.created_by_name}</td>
         <td><StatusBadge value={sale.status} /></td>
         <td><div className="row-actions">
-          {sale.status === "DRAFT" && (role === "SALES" || isManager(role)) && <Button size="small" onClick={() => run(sale, "complete")}>Complete</Button>}
-          {sale.status === "COMPLETED" && isManager(role) && <Button size="small" variant="danger" onClick={() => run(sale, "void")}>Void sale</Button>}
+          {sale.status === "DRAFT" && (role === "SALES" || isManager(role)) && <Button size="small" onClick={() => run(sale)}>Complete</Button>}
           {sale.status === "VOIDED" && <span className="muted">Reversed</span>}
         </div></td>
       </tr>)}</tbody>
@@ -915,7 +938,7 @@ function AdjustmentsPage({ api, data, role, refresh, notify, locationFilter }: {
     if (action === "reject") {
       const reason = window.prompt("Reason for rejecting " + adjustment.reference + ":");
       if (!reason?.trim()) return;
-      body = { reason: reason.trim() };
+      body = { review_note: reason.trim() };
     }
     try {
       await api.post(API + "/adjustments/" + adjustment.id + "/" + action + "/", body);
@@ -1060,29 +1083,6 @@ function MovementsPage({ data, locationFilter }: { data: InventoryData; location
   </>;
 }
 
-function ActivityPage({ data }: { data: InventoryData }) {
-  const rows = [...data.auditEvents].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  return <>
-    <PageHeading eyebrow="GOVERNANCE" title="Activity log" description="A read-only history of approved operations and changes made in your organization." />
-    <div className="activity-list">
-      {rows.map((event) => (
-        <article className="activity-item" key={event.id}>
-          <div className="activity-icon"><Activity size={17} /></div>
-          <div className="activity-content">
-            <div className="activity-title"><strong>{titleCase(event.action)}</strong><span>{event.actor_name}</span></div>
-            <p>{event.object_type} · Record #{event.object_id}</p>
-            {Object.keys(event.metadata || {}).length > 0 && <div className="activity-metadata">
-              {Object.entries(event.metadata).map(([key, value]) => <span key={key}>{titleCase(key)}: {String(value)}</span>)}
-            </div>}
-          </div>
-          <time>{dateTimeLabel(event.created_at)}</time>
-        </article>
-      ))}
-      {rows.length === 0 && <div className="panel empty-state"><div className="empty-icon"><History size={21} /></div><strong>No activity recorded yet</strong><span>Operations will appear here as records are created and approved.</span></div>}
-    </div>
-  </>;
-}
-
 function LoginPage({ onLogin }: { onLogin: (username: string, password: string) => Promise<void> }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -1202,18 +1202,84 @@ function App() {
       apiList<StockBalance>(API + "/stock/", context.token, context.organizationId),
       apiList<StockMovement>(API + "/movements/", context.token, context.organizationId),
       apiList<PurchaseOrder>(API + "/purchase-orders/", context.token, context.organizationId),
+      apiList<PurchaseReceipt>(API + "/purchase-receipts/", context.token, context.organizationId),
       apiList<StockTransfer>(API + "/transfers/", context.token, context.organizationId),
       apiList<StockAdjustment>(API + "/adjustments/", context.token, context.organizationId),
       apiList<Sale>(API + "/sales/", context.token, context.organizationId),
-      apiList<AuditEvent>(API + "/audit-events/", context.token, context.organizationId),
+      apiList<OpeningStockImport>(API + "/opening-stock-imports/", context.token, context.organizationId),
     ]).then(([
-      locations, products, categories, units, suppliers, stock, movements,
-      purchaseOrders, transfers, adjustments, sales, auditEvents,
+      locations, rawProducts, categories, units, suppliers, rawStock, rawMovements,
+      rawPurchaseOrders, purchaseReceipts, rawTransfers, rawAdjustments, rawSales, openingStockImports,
     ]) => {
       if (!active) return;
+      const products = rawProducts.map((product) => ({
+        ...product,
+        category_name: categories.find((item) => item.id === product.category)?.name || "",
+        unit_name: units.find((item) => item.id === product.unit)?.name || "",
+        unit_symbol: units.find((item) => item.id === product.unit)?.symbol || "",
+      }));
+      const productById = new Map(products.map((product) => [product.id, product]));
+      const locationById = new Map(locations.map((location) => [location.id, location]));
+      const stock = rawStock.map((row) => {
+        const product = productById.get(row.product);
+        return {
+          ...row,
+          product_name: product?.name || `Product #${row.product}`,
+          sku: product?.sku || "",
+          unit_symbol: product?.unit_symbol || "",
+          reorder_level: product?.reorder_level || "0",
+          location_name: locationById.get(row.location)?.name || `Location #${row.location}`,
+          is_low_stock: Number(row.quantity) <= Number(product?.reorder_level || 0),
+        };
+      });
+      const movements = rawMovements.map((row) => {
+        const product = productById.get(row.product);
+        return {
+          ...row,
+          product_name: product?.name || `Product #${row.product}`,
+          sku: product?.sku || "",
+          location_name: locationById.get(row.location)?.name || `Location #${row.location}`,
+          actor_name: `User #${row.created_by}`,
+        };
+      });
+      const purchaseOrders = rawPurchaseOrders.map((order) => ({
+        ...order,
+        lines: order.lines.map((line) => ({
+          ...line,
+          unit_symbol: productById.get(line.product)?.unit_symbol || "",
+        })),
+      }));
+      const transfers = rawTransfers.map((transfer) => ({
+        ...transfer,
+        lines: transfer.lines.map((line) => ({
+          ...line,
+          in_transit_quantity: transfer.status === "DISPATCHED" ? line.quantity : "0",
+          discrepancy_quantity: line.received_quantity == null
+            ? "0"
+            : String(Math.max(0, Number(line.quantity) - Number(line.received_quantity))),
+        })),
+      }));
+      const adjustments = rawAdjustments.map((adjustment) => ({
+        ...adjustment,
+        location_name: locationById.get(adjustment.location)?.name || `Location #${adjustment.location}`,
+        created_by_name: `User #${adjustment.requested_by}`,
+        reviewed_by_name: adjustment.reviewed_by ? `User #${adjustment.reviewed_by}` : "—",
+      }));
+      const sales = rawSales.map((sale) => ({
+        ...sale,
+        location_name: locationById.get(sale.location)?.name || `Location #${sale.location}`,
+        created_by_name: `User #${sale.created_by}`,
+        lines: sale.lines.map((line) => ({
+          ...line,
+          unit_symbol: productById.get(line.product)?.unit_symbol || "",
+        })),
+        total: sale.lines.reduce(
+          (sum, line) => sum + Number(line.quantity) * Number(line.unit_price), 0,
+        ),
+      }));
       setData({
         locations, products, categories, units, suppliers, stock, movements,
-        purchaseOrders, transfers, adjustments, sales, auditEvents,
+        purchaseOrders, purchaseReceipts, transfers, adjustments, sales, openingStockImports,
       });
     }).catch((error: unknown) => {
       if (!active) return;
@@ -1246,7 +1312,6 @@ function App() {
     ] },
     { title: "Insights", items: [
       { key: "movements" as PageKey, label: "Stock ledger", icon: History },
-      { key: "activity" as PageKey, label: "Activity log", icon: Activity },
     ] },
   ];
 
@@ -1254,7 +1319,7 @@ function App() {
     overview: "Overview", inventory: "Inventory", "purchase-orders": "Purchase orders",
     transfers: "Stock transfers", sales: "Sales", suppliers: "Suppliers",
     catalogue: "Catalogue", adjustments: "Stock adjustments", locations: "Locations",
-    movements: "Stock ledger", activity: "Activity log",
+    movements: "Stock ledger",
   };
 
   if (!token) return <LoginPage onLogin={doLogin} />;
@@ -1354,7 +1419,6 @@ function App() {
               {page === "adjustments" && <AdjustmentsPage api={api} data={data} role={role} refresh={refresh} notify={notify} locationFilter={locationFilter} />}
               {page === "locations" && <LocationsPage data={data} />}
               {page === "movements" && <MovementsPage data={data} locationFilter={locationFilter} />}
-              {page === "activity" && <ActivityPage data={data} />}
               <footer className="app-footer"><span>Yardstock Inventory Operations</span><span>{activeBranch} · {titleCase(role)}</span></footer>
             </>
           )}
