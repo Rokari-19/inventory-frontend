@@ -383,6 +383,7 @@ function OpeningBalanceModal({
   const [location, setLocation] = useState("");
   const [quantityValue, setQuantityValue] = useState("");
   const [reference, setReference] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent) => {
@@ -390,7 +391,7 @@ function OpeningBalanceModal({
     setBusy(true);
     try {
       await api.post(API + "/opening-stock-imports/", {
-        location: Number(location), reference, idempotency_key: crypto.randomUUID(),
+        location: Number(location), reference, idempotency_key: idempotencyKey,
         rows: [{ product: Number(product), quantity: quantityValue }],
       });
       notify("Opening stock posted.");
@@ -405,14 +406,14 @@ function OpeningBalanceModal({
 
   return <Modal title="Post opening stock" description="This is a one-time starting balance for a product at a location." onClose={onClose}>
     <form className="modal-form" onSubmit={submit}>
-      <Field label="Import reference"><Input required maxLength={64} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="OPENING-2026-001" /></Field>
-      <Field label="Product"><Select value={product} onChange={(e) => setProduct(e.target.value)} required>
+      <Field label="Import reference"><Input required maxLength={64} value={reference} onChange={(e) => { setReference(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} placeholder="OPENING-2026-001" /></Field>
+      <Field label="Product"><Select value={product} onChange={(e) => { setProduct(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} required>
         <option value="">Select product</option>{data.products.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}
       </Select></Field>
-      <Field label="Location"><Select value={location} onChange={(e) => setLocation(e.target.value)} required>
+      <Field label="Location"><Select value={location} onChange={(e) => { setLocation(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} required>
         <option value="">Select location</option>{data.locations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </Select></Field>
-      <Field label="Counted quantity"><Input type="number" min="0.001" step="0.001" required value={quantityValue} onChange={(e) => setQuantityValue(e.target.value)} /></Field>
+      <Field label="Counted quantity"><Input type="number" min="0.001" step="0.001" required value={quantityValue} onChange={(e) => { setQuantityValue(e.target.value); setIdempotencyKey(crypto.randomUUID()); }} /></Field>
       <p className="form-notice">Opening stock is only accepted before any other stock movement exists for this product and location.</p>
       <ModalActions onCancel={onClose} busy={busy} label="Post opening balance" />
     </form>
@@ -462,6 +463,17 @@ function InventoryPage({ api, data, locationFilter, role, refresh, notify, searc
             {balances.length > 3 && <span>+{balances.length - 3} more</span>}</div></td>
           <td>{!product.is_active ? <StatusBadge value="INACTIVE" /> : low ? <StatusBadge value="LOW_STOCK" /> : <StatusBadge value="IN_STOCK" />}</td>
           <td>{isManager(role) ? <Button size="small" variant="secondary" onClick={() => setEditingProduct(product)}>Edit</Button> : <span className="muted">—</span>}</td>
+        </tr>
+      ))}</tbody>
+    </TableCard>
+    <TableCard title="Opening stock import history" description="One-time initial stock loads recorded for each branch." empty={data.openingStockImports.length === 0}>
+      <thead><tr><th>Reference</th><th>Branch</th><th>Products</th><th>Imported</th></tr></thead>
+      <tbody>{data.openingStockImports.map((record) => (
+        <tr key={record.id}>
+          <td><strong>{record.reference}</strong></td>
+          <td>{data.locations.find((location) => location.id === record.location)?.name || `Location #${record.location}`}</td>
+          <td>{record.lines.length}</td>
+          <td>{dateTimeLabel(record.created_at)}</td>
         </tr>
       ))}</tbody>
     </TableCard>
@@ -581,6 +593,7 @@ function PurchaseReceiptModal({ api, order, onClose, onSaved, notify }: {
   const [values, setValues] = useState<Record<number, string>>(() =>
     Object.fromEntries(order.lines.filter((l) => numberValue(l.outstanding_quantity) > 0)
       .map((l) => [l.id, l.outstanding_quantity])));
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true);
@@ -589,7 +602,7 @@ function PurchaseReceiptModal({ api, order, onClose, onSaved, notify }: {
     if (!lines.length) { notify("Enter at least one received quantity.", "error"); setBusy(false); return; }
     try {
       await api.post(API + "/purchase-orders/" + order.id + "/receive/", {
-        idempotency_key: crypto.randomUUID(), lines,
+        idempotency_key: idempotencyKey, lines,
       });
       notify("Purchase receipt posted to stock."); onSaved(); onClose();
     } catch (error) { notify(messageFromError(error), "error"); }
@@ -603,7 +616,7 @@ function PurchaseReceiptModal({ api, order, onClose, onSaved, notify }: {
             <div><strong>{line.product_name}</strong><span>{line.sku} · {quantity(line.outstanding_quantity)} {line.unit_symbol} outstanding</span></div>
             <Field label="Received">
               <Input type="number" min="0" max={line.outstanding_quantity} step="0.001"
-                value={values[line.id] || ""} onChange={(e) => setValues((current) => ({ ...current, [line.id]: e.target.value }))} />
+                value={values[line.id] || ""} onChange={(e) => { setValues((current) => ({ ...current, [line.id]: e.target.value })); setIdempotencyKey(crypto.randomUUID()); }} />
             </Field>
           </div>
         ))}
@@ -650,6 +663,17 @@ function PurchaseOrdersPage({ api, data, role, refresh, notify, locationFilter }
           </div></td>
         </tr>;
       })}</tbody>
+    </TableCard>
+    <TableCard title="Receipt history" description="Posted deliveries recorded against approved purchase orders." empty={data.purchaseReceipts.length === 0}>
+      <thead><tr><th>Purchase order</th><th>Received</th><th>Lines</th><th>Receipt key</th></tr></thead>
+      <tbody>{data.purchaseReceipts.map((receipt) => (
+        <tr key={receipt.id}>
+          <td>{data.purchaseOrders.find((order) => order.id === receipt.purchase_order)?.reference || `Order #${receipt.purchase_order}`}</td>
+          <td>{dateTimeLabel(receipt.received_at)}</td>
+          <td>{receipt.lines.length}</td>
+          <td className="table-secondary">{receipt.idempotency_key}</td>
+        </tr>
+      ))}</tbody>
     </TableCard>
     {showCreate && <PurchaseOrderModal api={api} data={data} onClose={() => setShowCreate(false)} onSaved={refresh} notify={notify} />}
     {receiving && <PurchaseReceiptModal api={api} order={receiving} onClose={() => setReceiving(null)} onSaved={refresh} notify={notify} />}

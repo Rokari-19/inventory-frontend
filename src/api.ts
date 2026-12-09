@@ -89,12 +89,16 @@ export async function apiList<T>(
   const rows: T[] = [];
   let nextUrl: string | null = path;
   let pageCount = 0;
+  const trustedOrigin = new URL(API_BASE).origin;
 
   while (nextUrl) {
     if (++pageCount > 100) throw new Error("The API returned too many pages.");
-    const separator = nextUrl.includes("?") ? "&" : "?";
-    const requestPath = nextUrl.includes("://") ? nextUrl : `${nextUrl}${separator}page=${pageCount}`;
-    const payload = await apiRequest<Paginated<T> | T[]>(requestPath, { token, organizationId });
+    const requestUrl = new URL(nextUrl, API_BASE);
+    if (requestUrl.origin !== trustedOrigin) {
+      throw new Error("The API returned a pagination link outside the configured API origin. Request blocked.");
+    }
+    if (!requestUrl.searchParams.has("page")) requestUrl.searchParams.set("page", String(pageCount));
+    const payload = await apiRequest<Paginated<T> | T[]>(requestUrl.toString(), { token, organizationId });
 
     if (Array.isArray(payload)) {
       rows.push(...payload);
