@@ -222,6 +222,4 @@ export interface InventoryData {
   sales: Sale[];
   purchaseReceipts: PurchaseReceipt[];
   openingStockImports: OpeningStockImport[];
-  purchaseReceipts: PurchaseReceipt[];
-  openingStockImports: OpeningStockImport[];
 }

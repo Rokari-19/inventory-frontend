@@ -751,7 +751,7 @@ function TransfersPage({ api, data, role, refresh, notify, locationFilter }: {
       if (action === "reject" || action === "cancel") {
         const reason = window.prompt("Reason for " + action + "ing " + transfer.reference + ":");
         if (!reason?.trim()) return;
-        body = { review_note: reason.trim() };
+        body = { reason: reason.trim() };
       }
       await api.post(API + "/transfers/" + transfer.id + "/" + action + "/", body);
       notify("Transfer " + action + " completed."); refresh();
@@ -914,7 +914,7 @@ function AdjustmentsPage({ api, data, role, refresh, notify, locationFilter }: {
     if (action === "reject") {
       const reason = window.prompt("Reason for rejecting " + adjustment.reference + ":");
       if (!reason?.trim()) return;
-      body = { reason: reason.trim() };
+      body = { review_note: reason.trim() };
     }
     try {
       await api.post(API + "/adjustments/" + adjustment.id + "/" + action + "/", body);
