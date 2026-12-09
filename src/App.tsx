@@ -1253,7 +1253,7 @@ function App() {
         ...transfer,
         lines: transfer.lines.map((line) => ({
           ...line,
-          in_transit_quantity: line.received_quantity == null ? line.quantity : "0",
+          in_transit_quantity: transfer.status === "DISPATCHED" ? line.quantity : "0",
           discrepancy_quantity: line.received_quantity == null
             ? "0"
             : String(Math.max(0, Number(line.quantity) - Number(line.received_quantity))),
