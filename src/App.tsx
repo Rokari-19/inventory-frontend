@@ -4,7 +4,7 @@ import {
   type SelectHTMLAttributes, type TextareaHTMLAttributes,
 } from "react";
 import {
-  Activity, ArrowDownRight, ArrowLeftRight, ArrowUpRight, Boxes, Building2,
+  ArrowDownRight, ArrowLeftRight, ArrowUpRight, Boxes, Building2,
   Check, CheckCircle2, ChevronDown, CircleAlert, Clock3,
   FileText, History, LayoutDashboard, LogOut, Menu, Package, PackagePlus,
   Plus, Search, ShieldCheck, ShoppingCart, SlidersHorizontal, Tags, Truck,
@@ -12,8 +12,8 @@ import {
 } from "lucide-react";
 import { ApiError, apiList, apiRequest, createRequestContext, login } from "./api";
 import type {
-  AuditEvent, Category, InventoryData, Location, OrganizationMembership,
-  Product, PurchaseOrder, Role, Sale, StockAdjustment, StockBalance,
+  Category, InventoryData, Location, OrganizationMembership,
+  OpeningStockImport, Product, PurchaseOrder, PurchaseReceipt, Role, Sale, StockAdjustment, StockBalance,
   StockMovement, StockTransfer, Supplier, UnitOfMeasure,
 } from "./types";
 
@@ -22,12 +22,12 @@ const API = "/api/v2/operations";
 const EMPTY_DATA: InventoryData = {
   locations: [], products: [], categories: [], units: [], suppliers: [],
   stock: [], movements: [], purchaseOrders: [], transfers: [],
-  adjustments: [], sales: [], auditEvents: [],
+  adjustments: [], sales: [], purchaseReceipts: [], openingStockImports: [],
 };
 
 type PageKey =
   | "overview" | "inventory" | "purchase-orders" | "transfers" | "sales"
-  | "suppliers" | "catalogue" | "adjustments" | "locations" | "movements" | "activity";
+  | "suppliers" | "catalogue" | "adjustments" | "locations" | "movements";
 
 type ToastState = { message: string; tone: "success" | "error" } | null;
 type RequestContext = ReturnType<typeof createRequestContext>;
@@ -382,15 +382,16 @@ function OpeningBalanceModal({
   const [product, setProduct] = useState("");
   const [location, setLocation] = useState("");
   const [quantityValue, setQuantityValue] = useState("");
+  const [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     try {
-      await api.post(API + "/opening-balances/", {
-        product: Number(product), location: Number(location), quantity: quantityValue,
-        idempotency_key: crypto.randomUUID(),
+      await api.post(API + "/opening-stock-imports/", {
+        location: Number(location), reference, idempotency_key: crypto.randomUUID(),
+        rows: [{ product: Number(product), quantity: quantityValue }],
       });
       notify("Opening stock posted.");
       onSaved();
@@ -404,6 +405,7 @@ function OpeningBalanceModal({
 
   return <Modal title="Post opening stock" description="This is a one-time starting balance for a product at a location." onClose={onClose}>
     <form className="modal-form" onSubmit={submit}>
+      <Field label="Import reference"><Input required maxLength={64} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="OPENING-2026-001" /></Field>
       <Field label="Product"><Select value={product} onChange={(e) => setProduct(e.target.value)} required>
         <option value="">Select product</option>{data.products.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}
       </Select></Field>
@@ -583,7 +585,7 @@ function PurchaseReceiptModal({ api, order, onClose, onSaved, notify }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true);
     const lines = Object.entries(values).filter(([, value]) => numberValue(value) > 0)
-      .map(([id, value]) => ({ line: Number(id), quantity: value }));
+      .map(([id, value]) => ({ purchase_order_line: Number(id), quantity: value }));
     if (!lines.length) { notify("Enter at least one received quantity.", "error"); setBusy(false); return; }
     try {
       await api.post(API + "/purchase-orders/" + order.id + "/receive/", {
@@ -705,7 +707,7 @@ function TransferReceiveModal({ api, transfer, onClose, onSaved, notify }: {
     event.preventDefault(); setBusy(true);
     try {
       const lines = transfer.lines.map((line) => ({
-        line: line.id,
+        transfer_line: line.id,
         received_quantity: values[line.id]?.received ?? line.quantity,
         discrepancy_reason: values[line.id]?.reason ?? "",
       }));
@@ -749,7 +751,7 @@ function TransfersPage({ api, data, role, refresh, notify, locationFilter }: {
       if (action === "reject" || action === "cancel") {
         const reason = window.prompt("Reason for " + action + "ing " + transfer.reference + ":");
         if (!reason?.trim()) return;
-        body = { reason: reason.trim() };
+        body = { review_note: reason.trim() };
       }
       await api.post(API + "/transfers/" + transfer.id + "/" + action + "/", body);
       notify("Transfer " + action + " completed."); refresh();
@@ -833,12 +835,10 @@ function SalesPage({ api, data, role, refresh, notify, locationFilter }: {
 }) {
   const [showCreate, setShowCreate] = useState(false);
   const visible = data.sales.filter((sale) => locationFilter === "all" || String(sale.location) === locationFilter);
-  const run = async (sale: Sale, action: "complete" | "void") => {
-    const reason = action === "void" ? window.prompt("Reason for voiding this sale:") : "";
-    if (action === "void" && !reason?.trim()) return;
+  const run = async (sale: Sale) => {
     try {
-      await api.post(API + "/sales/" + sale.id + "/" + action + "/", action === "void" ? { reason } : {});
-      notify(action === "complete" ? "Sale completed and stock deducted." : "Sale voided and stock reversed.");
+      await api.post(API + "/sales/" + sale.id + "/complete/", {});
+      notify("Sale completed and stock deducted.");
       refresh();
     } catch (error) { notify(messageFromError(error), "error"); }
   };
@@ -857,8 +857,7 @@ function SalesPage({ api, data, role, refresh, notify, locationFilter }: {
         <td>{sale.location_name}</td><td>{sale.lines.length} item(s)</td><td>{money(sale.total)}</td><td>{sale.created_by_name}</td>
         <td><StatusBadge value={sale.status} /></td>
         <td><div className="row-actions">
-          {sale.status === "DRAFT" && (role === "SALES" || isManager(role)) && <Button size="small" onClick={() => run(sale, "complete")}>Complete</Button>}
-          {sale.status === "COMPLETED" && isManager(role) && <Button size="small" variant="danger" onClick={() => run(sale, "void")}>Void sale</Button>}
+          {sale.status === "DRAFT" && (role === "SALES" || isManager(role)) && <Button size="small" onClick={() => run(sale)}>Complete</Button>}
           {sale.status === "VOIDED" && <span className="muted">Reversed</span>}
         </div></td>
       </tr>)}</tbody>
@@ -1060,29 +1059,6 @@ function MovementsPage({ data, locationFilter }: { data: InventoryData; location
   </>;
 }
 
-function ActivityPage({ data }: { data: InventoryData }) {
-  const rows = [...data.auditEvents].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  return <>
-    <PageHeading eyebrow="GOVERNANCE" title="Activity log" description="A read-only history of approved operations and changes made in your organization." />
-    <div className="activity-list">
-      {rows.map((event) => (
-        <article className="activity-item" key={event.id}>
-          <div className="activity-icon"><Activity size={17} /></div>
-          <div className="activity-content">
-            <div className="activity-title"><strong>{titleCase(event.action)}</strong><span>{event.actor_name}</span></div>
-            <p>{event.object_type} · Record #{event.object_id}</p>
-            {Object.keys(event.metadata || {}).length > 0 && <div className="activity-metadata">
-              {Object.entries(event.metadata).map(([key, value]) => <span key={key}>{titleCase(key)}: {String(value)}</span>)}
-            </div>}
-          </div>
-          <time>{dateTimeLabel(event.created_at)}</time>
-        </article>
-      ))}
-      {rows.length === 0 && <div className="panel empty-state"><div className="empty-icon"><History size={21} /></div><strong>No activity recorded yet</strong><span>Operations will appear here as records are created and approved.</span></div>}
-    </div>
-  </>;
-}
-
 function LoginPage({ onLogin }: { onLogin: (username: string, password: string) => Promise<void> }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -1202,18 +1178,84 @@ function App() {
       apiList<StockBalance>(API + "/stock/", context.token, context.organizationId),
       apiList<StockMovement>(API + "/movements/", context.token, context.organizationId),
       apiList<PurchaseOrder>(API + "/purchase-orders/", context.token, context.organizationId),
+      apiList<StockReceipt>(API + "/purchase-receipts/", context.token, context.organizationId),
       apiList<StockTransfer>(API + "/transfers/", context.token, context.organizationId),
       apiList<StockAdjustment>(API + "/adjustments/", context.token, context.organizationId),
       apiList<Sale>(API + "/sales/", context.token, context.organizationId),
-      apiList<AuditEvent>(API + "/audit-events/", context.token, context.organizationId),
+      apiList<OpeningStockImport>(API + "/opening-stock-imports/", context.token, context.organizationId),
     ]).then(([
-      locations, products, categories, units, suppliers, stock, movements,
-      purchaseOrders, transfers, adjustments, sales, auditEvents,
+      locations, rawProducts, categories, units, suppliers, rawStock, rawMovements,
+      rawPurchaseOrders, purchaseReceipts, rawTransfers, rawAdjustments, rawSales, openingStockImports,
     ]) => {
       if (!active) return;
+      const products = rawProducts.map((product) => ({
+        ...product,
+        category_name: categories.find((item) => item.id === product.category)?.name || "",
+        unit_name: units.find((item) => item.id === product.unit)?.name || "",
+        unit_symbol: units.find((item) => item.id === product.unit)?.symbol || "",
+      }));
+      const productById = new Map(products.map((product) => [product.id, product]));
+      const locationById = new Map(locations.map((location) => [location.id, location]));
+      const stock = rawStock.map((row) => {
+        const product = productById.get(row.product);
+        return {
+          ...row,
+          product_name: product?.name || `Product #${row.product}`,
+          sku: product?.sku || "",
+          unit_symbol: product?.unit_symbol || "",
+          reorder_level: product?.reorder_level || "0",
+          location_name: locationById.get(row.location)?.name || `Location #${row.location}`,
+          is_low_stock: Number(row.quantity) <= Number(product?.reorder_level || 0),
+        };
+      });
+      const movements = rawMovements.map((row) => {
+        const product = productById.get(row.product);
+        return {
+          ...row,
+          product_name: product?.name || `Product #${row.product}`,
+          sku: product?.sku || "",
+          location_name: locationById.get(row.location)?.name || `Location #${row.location}`,
+          actor_name: `User #${row.created_by}`,
+        };
+      });
+      const purchaseOrders = rawPurchaseOrders.map((order) => ({
+        ...order,
+        lines: order.lines.map((line) => ({
+          ...line,
+          unit_symbol: productById.get(line.product)?.unit_symbol || "",
+        })),
+      }));
+      const transfers = rawTransfers.map((transfer) => ({
+        ...transfer,
+        lines: transfer.lines.map((line) => ({
+          ...line,
+          in_transit_quantity: line.received_quantity == null ? line.quantity : "0",
+          discrepancy_quantity: line.received_quantity == null
+            ? "0"
+            : String(Math.max(0, Number(line.quantity) - Number(line.received_quantity))),
+        })),
+      }));
+      const adjustments = rawAdjustments.map((adjustment) => ({
+        ...adjustment,
+        location_name: locationById.get(adjustment.location)?.name || `Location #${adjustment.location}`,
+        created_by_name: `User #${adjustment.requested_by}`,
+        reviewed_by_name: adjustment.reviewed_by ? `User #${adjustment.reviewed_by}` : "—",
+      }));
+      const sales = rawSales.map((sale) => ({
+        ...sale,
+        location_name: locationById.get(sale.location)?.name || `Location #${sale.location}`,
+        created_by_name: `User #${sale.created_by}`,
+        lines: sale.lines.map((line) => ({
+          ...line,
+          unit_symbol: productById.get(line.product)?.unit_symbol || "",
+        })),
+        total: sale.lines.reduce(
+          (sum, line) => sum + Number(line.quantity) * Number(line.unit_price), 0,
+        ),
+      }));
       setData({
         locations, products, categories, units, suppliers, stock, movements,
-        purchaseOrders, transfers, adjustments, sales, auditEvents,
+        purchaseOrders, purchaseReceipts, transfers, adjustments, sales, openingStockImports,
       });
     }).catch((error: unknown) => {
       if (!active) return;
@@ -1246,7 +1288,6 @@ function App() {
     ] },
     { title: "Insights", items: [
       { key: "movements" as PageKey, label: "Stock ledger", icon: History },
-      { key: "activity" as PageKey, label: "Activity log", icon: Activity },
     ] },
   ];
 
@@ -1254,7 +1295,7 @@ function App() {
     overview: "Overview", inventory: "Inventory", "purchase-orders": "Purchase orders",
     transfers: "Stock transfers", sales: "Sales", suppliers: "Suppliers",
     catalogue: "Catalogue", adjustments: "Stock adjustments", locations: "Locations",
-    movements: "Stock ledger", activity: "Activity log",
+    movements: "Stock ledger",
   };
 
   if (!token) return <LoginPage onLogin={doLogin} />;
@@ -1354,7 +1395,6 @@ function App() {
               {page === "adjustments" && <AdjustmentsPage api={api} data={data} role={role} refresh={refresh} notify={notify} locationFilter={locationFilter} />}
               {page === "locations" && <LocationsPage data={data} />}
               {page === "movements" && <MovementsPage data={data} locationFilter={locationFilter} />}
-              {page === "activity" && <ActivityPage data={data} />}
               <footer className="app-footer"><span>Yardstock Inventory Operations</span><span>{activeBranch} · {titleCase(role)}</span></footer>
             </>
           )}

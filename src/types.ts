@@ -181,21 +181,31 @@ export interface Sale {
   total: string | number;
 }
 
-export interface AuditEvent {
-  id: number;
-  actor_name: string;
-  action: string;
-  object_type: string;
-  object_id: string;
-  metadata: Record<string, unknown>;
-  created_at: string;
-}
 
 export interface Paginated<T> {
   count: number;
   next: string | null;
   previous: string | null;
   results: T[];
+}
+
+export interface PurchaseReceipt {
+  id: number;
+  purchase_order: number;
+  idempotency_key: string;
+  received_by: number;
+  received_at: string;
+  lines: Array<{ id: number; purchase_order_line: number; product: number; product_name: string; quantity: string; unit_cost: string }>;
+}
+
+export interface OpeningStockImport {
+  id: number;
+  location: number;
+  reference: string;
+  idempotency_key: string;
+  imported_by: number;
+  created_at: string;
+  lines: Array<{ product: number; sku: string; name: string; quantity: string }>;
 }
 
 export interface InventoryData {
@@ -210,5 +220,8 @@ export interface InventoryData {
   transfers: StockTransfer[];
   adjustments: StockAdjustment[];
   sales: Sale[];
-  auditEvents: AuditEvent[];
+  purchaseReceipts: PurchaseReceipt[];
+  openingStockImports: OpeningStockImport[];
+  purchaseReceipts: PurchaseReceipt[];
+  openingStockImports: OpeningStockImport[];
 }

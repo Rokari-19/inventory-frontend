@@ -1,6 +1,6 @@
 import type { Paginated } from "./types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000").replace(/\\/$/, "");
 
 export interface RequestOptions {
   token?: string | null;
@@ -36,33 +36,38 @@ function describeError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function apiRequest<T>(
-  path: string,
-  options: RequestOptions = {},
-): Promise<T> {
-  const url = path.startsWith("http") ? path : `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
-  const headers = new Headers({ Accept: "application/json" });
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const url = path.startsWith("http")
+    ? path
+    : `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+  const isApiRequest = path.includes("/api/");
+  if (isApiRequest && !path.endsWith("/token/login/") && !options.token) {
+    throw new ApiError("You are not signed in. Please sign in again.", 401, null);
+  }
 
+  const headers = new Headers({ Accept: "application/json" });
   if (options.token) headers.set("Authorization", `Token ${options.token}`);
   if (options.organizationId !== undefined && options.organizationId !== null) {
     headers.set("X-Organization-ID", String(options.organizationId));
   }
   if (options.body !== undefined) headers.set("Content-Type", "application/json");
 
-  const response = await fetch(url, {
-    method: options.method || "GET",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: options.method || "GET",
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+  } catch {
+    throw new ApiError("Cannot reach the inventory API. Check the API URL and server status.", 0, null);
+  }
 
   const raw = await response.text();
   let payload: unknown = null;
   if (raw) {
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      payload = raw;
-    }
+    try { payload = JSON.parse(raw); }
+    catch { payload = raw; }
   }
 
   if (!response.ok) {
@@ -80,24 +85,26 @@ export async function apiList<T>(
   token: string,
   organizationId?: number | string | null,
 ): Promise<T[]> {
+  if (!token) throw new ApiError("You are not signed in. Please sign in again.", 401, null);
   const rows: T[] = [];
-  let page = 1;
-  let hasNext = true;
+  let nextUrl: string | null = path;
+  let pageCount = 0;
 
-  while (hasNext && page <= 100) {
-    const separator = path.includes("?") ? "&" : "?";
-    const payload = await apiRequest<Paginated<T> | T[]>(
-      `${path}${separator}page=${page}`,
-      { token, organizationId },
-    );
+  while (nextUrl) {
+    if (++pageCount > 100) throw new Error("The API returned too many pages.");
+    const separator = nextUrl.includes("?") ? "&" : "?";
+    const requestPath = nextUrl.includes("://") ? nextUrl : `${nextUrl}${separator}page=${pageCount}`;
+    const payload = await apiRequest<Paginated<T> | T[]>(requestPath, { token, organizationId });
+
     if (Array.isArray(payload)) {
       rows.push(...payload);
-      hasNext = false;
-    } else {
-      rows.push(...payload.results);
-      hasNext = Boolean(payload.next);
+      break;
     }
-    page += 1;
+    if (!payload || !Array.isArray(payload.results)) {
+      throw new Error("The API returned an unexpected list response.");
+    }
+    rows.push(...payload.results);
+    nextUrl = payload.next;
   }
   return rows;
 }
@@ -107,10 +114,14 @@ export async function login(username: string, password: string): Promise<string>
     method: "POST",
     body: { username, password },
   });
+  if (!result?.auth_token) throw new Error("The login response did not contain an authentication token.");
   return result.auth_token;
 }
 
 export function createRequestContext(token: string, organizationId: number) {
+  if (!token || !Number.isInteger(organizationId) || organizationId <= 0) {
+    throw new Error("A valid authentication token and organization are required.");
+  }
   return {
     token,
     organizationId,
