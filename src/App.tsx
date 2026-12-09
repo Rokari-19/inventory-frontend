@@ -10,7 +10,7 @@ import {
   Plus, Search, ShieldCheck, ShoppingCart, SlidersHorizontal, Tags, Truck,
   Users, Warehouse, X,
 } from "lucide-react";
-import { ApiError, apiList, apiRequest, createRequestContext, login } from "./api";
+import { ApiError, apiList, createRequestContext, login } from "./api";
 import type {
   Category, InventoryData, Location, OrganizationMembership,
   OpeningStockImport, Product, PurchaseOrder, PurchaseReceipt, Role, Sale, StockAdjustment, StockBalance,
@@ -1178,7 +1178,7 @@ function App() {
       apiList<StockBalance>(API + "/stock/", context.token, context.organizationId),
       apiList<StockMovement>(API + "/movements/", context.token, context.organizationId),
       apiList<PurchaseOrder>(API + "/purchase-orders/", context.token, context.organizationId),
-      apiList<StockReceipt>(API + "/purchase-receipts/", context.token, context.organizationId),
+      apiList<PurchaseReceipt>(API + "/purchase-receipts/", context.token, context.organizationId),
       apiList<StockTransfer>(API + "/transfers/", context.token, context.organizationId),
       apiList<StockAdjustment>(API + "/adjustments/", context.token, context.organizationId),
       apiList<Sale>(API + "/sales/", context.token, context.organizationId),
